@@ -1,0 +1,21 @@
+{
+  "name": "nutrition-app",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Turns European nutrition labels into US Nutrition Facts labels.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server/index.js",
+    "dev": "node --env-file-if-exists=.env --watch server/index.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@fontsource-variable/archivo": "^6.0.1",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "tesseract.js": "^7.0.0",
+    "tesseract.js-core": "^7.0.0"
+  }
+}

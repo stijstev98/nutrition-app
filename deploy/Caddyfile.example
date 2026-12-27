@@ -1,0 +1,6 @@
+# Add to your Caddyfile, then: sudo systemctl reload caddy
+# Caddy gets the HTTPS certificate itself. Phones only allow the camera over HTTPS.
+nutrition.example.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:3080
+}

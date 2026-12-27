@@ -1,0 +1,23 @@
+# For running without Docker. Copy to /etc/systemd/system/, then:
+#   sudo useradd --system --no-create-home nutrition
+#   sudo systemctl daemon-reload && sudo systemctl enable --now nutrition
+[Unit]
+Description=Nutrition label app
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=nutrition
+WorkingDirectory=/opt/nutrition-app
+EnvironmentFile=/opt/nutrition-app/.env
+Environment=DATA_DIR=/var/lib/nutrition
+StateDirectory=nutrition
+ExecStart=/usr/bin/env node server/index.js
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
