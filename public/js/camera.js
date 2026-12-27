@@ -1,19 +1,30 @@
-import { GLARE, loadReader, measure, problemWith, readFrame, sharpness } from './detector.js';
+import { GLARE, judge, loadReader, measure, problemWith, readFrame, sharpness } from './detector.js';
 
 const PHOTO_EDGE = 2048;
 const SAMPLE_MS = 160;
+const READ_WIDTH = 1100; // enough for small print, and still about a second to read
+const STALE_MS = 800;
+const TILE = 280;
 
 const canvasOf = (width, height) => Object.assign(document.createElement('canvas'), { width: Math.round(width), height: Math.round(height) });
 const toJpeg = (canvas) => new Promise((resolve, reject) => {
   canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Could not save the photo.'))), 'image/jpeg', 0.9);
 });
 
-/** Runs the live camera. Reports hints and found nutrients, and calls onphoto(blob) once. */
+/** Runs the live camera. Reports hints, and calls onphoto(blob) once. */
 export class Camera {
   constructor({ video, guide, onstatus, onphoto }) {
-    Object.assign(this, { video, guide, onstatus, onphoto, auto: true, reading: false, steady: 0, streak: 0, session: 0 });
+    Object.assign(this, { video, guide, onstatus, onphoto, auto: true, reading: false, session: 0 });
+    this.reset();
     this.sample = canvasOf(160, 200);
-    this.detail = canvasOf(480, 360);
+    this.detail = canvasOf(TILE * 4, TILE);
+  }
+
+  /** Forgets what was seen so far. */
+  reset() {
+    this.readings = [];
+    this.found = false;
+    this.best = null;
   }
 
   async start() {
@@ -32,6 +43,7 @@ export class Camera {
     this.hasTorch = Boolean(can.torch);
     if (can.focusMode?.includes('continuous')) this.track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
     loadReader().catch(() => { this.auto = false; this.unavailable = true; });
+    this.reset();
     this.timer = setInterval(() => this.tick(), SAMPLE_MS);
   }
 
@@ -67,46 +79,53 @@ export class Camera {
     const area = this.region();
     const small = this.sample.getContext('2d', { willReadFrequently: true });
     small.drawImage(this.video, area.x, area.y, area.width, area.height, 0, 0, this.sample.width, this.sample.height);
-    const light = measure(small.getImageData(0, 0, this.sample.width, this.sample.height), this.previous);
-    this.previous = light.grey;
+    const light = measure(small.getImageData(0, 0, this.sample.width, this.sample.height));
 
+    // Judge sharpness on the crispest part of a band at full resolution: the middle may well be blank.
     const { width: dw, height: dh } = this.detail;
     const fine = this.detail.getContext('2d', { willReadFrequently: true });
     fine.drawImage(this.video, area.x + (area.width - dw) / 2, area.y + (area.height - dh) / 2, dw, dh, 0, 0, dw, dh);
-    const problem = problemWith(light, sharpness(fine.getImageData(0, 0, dw, dh)));
+    const sharp = Math.max(...[0, 1, 2, 3].map((i) => sharpness(fine.getImageData(i * TILE, 0, TILE, dh))));
+    const problem = problemWith(light, sharp);
 
-    this.steady = problem ? 0 : this.steady + 1;
+    // Hands always shake a little. While one frame is being read, keep the sharpest of the ones that follow.
+    const now = performance.now();
+    if (!problem && (!this.best || sharp > this.best.sharp || now - this.best.at > STALE_MS)) {
+      this.best = { sharp, at: now, glare: light.glare, photo: this.grab(), text: this.crop(area) };
+    }
     if (problem) this.onstatus({ hint: problem, bad: true });
-    else if (!this.reading && !this.found) this.onstatus({ hint: 'Looking for a nutrition label' });
-    if (this.steady >= 2 && !this.reading) this.examine(area, light.glare);
+    else if (!this.found) this.onstatus({ hint: 'Looking for a nutrition label' });
+    if (this.best && !this.reading) this.examine();
   }
 
-  async examine(area, glare) {
+  crop(area) {
+    const scale = READ_WIDTH / area.width;
+    const canvas = canvasOf(READ_WIDTH, area.height * scale);
+    const context = canvas.getContext('2d');
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(this.video, area.x, area.y, area.width, area.height, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  }
+
+  async examine() {
+    const { session, best } = this;
     this.reading = true;
-    const { session } = this;
-    const photo = this.grab();
-    const scale = Math.min(2, 1100 / area.width);
-    const crop = canvasOf(area.width * scale, area.height * scale);
-    const context = crop.getContext('2d');
-    context.filter = 'grayscale(1)';
-    context.drawImage(this.video, area.x, area.y, area.width, area.height, 0, 0, crop.width, crop.height);
+    this.best = null;
     try {
-      const result = await readFrame(crop);
+      const result = await readFrame(best.text);
       if (session !== this.session || !this.auto) return;
-      const isLabel = result.count >= 2 && result.numbers >= 4;
-      this.found = isLabel;
-      const enough = result.numbers >= 7 && result.count >= 5;
-      this.streak = enough ? this.streak + 1 : 0;
+      this.readings = [...this.readings.slice(-2), result];
+      const { table, ready } = judge(this.readings);
+      this.found = table;
       this.onstatus({
-        found: isLabel ? result.found : null,
-        hint: !isLabel ? 'Looking for a nutrition label' : enough ? 'Got it, hold still' : glare > GLARE ? 'Too much glare. Tilt the package.' : 'Fit the whole table in the frame',
+        found: table,
+        hint: ready ? 'Got it' : !table ? 'Looking for a nutrition label'
+          : best.glare > GLARE ? 'Too much glare. Tilt the package.' : 'Fit the whole table in the frame',
       });
-      // Text recognition misses a word now and then, so five of seven counts if it happens twice in a row.
-      if (enough && (result.count >= 6 || this.streak >= 2)) {
+      if (ready) {
         clearInterval(this.timer);
-        this.onstatus({ hint: 'Got it', found: result.found });
-        await new Promise((r) => setTimeout(r, 500)); // long enough to see what was found
-        if (session === this.session) await this.finish(photo);
+        await new Promise((r) => setTimeout(r, 250)); // long enough to see that it worked
+        if (session === this.session) await this.finish(best.photo); // the frame that was just read, so it is legible
       }
     } catch (error) {
       console.error(error);

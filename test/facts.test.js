@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { round, servingOptions, toUsLabel } from '../public/js/facts.js';
 import { DEFAULTS, loadPreferences, marksFor } from '../public/js/marks.js';
-import { findRequired } from '../public/js/detector.js';
+import { findRequired, judge } from '../public/js/detector.js';
 import { explain } from '../public/js/explain.js';
-import { together } from '../public/js/labels.js';
+import { languageOptions, together } from '../public/js/labels.js';
 import { biscuits } from './fixture.js';
 
 const line = (us, key) => [...us.rows, ...us.micros].find((r) => r.key === key);
@@ -79,6 +79,14 @@ test('ignores damaged saved preferences', () => {
   assert.deepEqual(loadPreferences({ getItem: () => 'nope' }), DEFAULTS);
 });
 
+test('offers the label as printed first, then Dutch, then the rest', () => {
+  const codes = (...list) => languageOptions({ languages: list.map((code) => ({ code, name: code })) }).map(([code]) => code);
+  assert.deepEqual(codes('en', 'fr', 'nl', 'de'), ['all', 'nl', 'fr', 'de', 'en']);
+  assert.deepEqual(codes('fr', 'de'), ['all', 'fr', 'de', 'en']);
+  assert.deepEqual(codes('nl'), ['nl', 'en']); // one language is already as printed
+  assert.deepEqual(codes('en'), ['en']);
+});
+
 test('joins translations without repeating shared words', () => {
   assert.equal(together(['3 koekjes (25 g)', '3 biscuits (25 g)', '3 Kekse (25 g)']), '3 koekjes / biscuits / Kekse (25 g)');
   assert.equal(together(['Zout', 'Sel', 'Salz']), 'Zout / Sel / Salz');
@@ -99,6 +107,19 @@ test('recognises the seven values in several languages', () => {
   ];
   for (const sample of samples) assert.equal(findRequired(sample).count, 7, sample);
   assert.ok(findRequired('Ingredients: wheat flour, sugar, palm oil, salt. Best before 12 2027').count < 5);
+});
+
+test('takes the photo for a table, not for an ingredient list', () => {
+  const seen = (found, numbers = 20) => ({ found: [...found].map((x) => x === '1'), count: found.replaceAll('0', '').length, numbers });
+  // Energy, fat, saturates, carbs, sugars, protein, salt
+  assert.equal(judge([seen('1110110')]).ready, true);
+  assert.equal(judge([seen('0110010')]).ready, false);
+  assert.equal(judge([seen('0110010'), seen('0001110')]).ready, true); // together they are enough
+  assert.equal(judge([seen('0100111')]).ready, false); // sugar, fat, milk protein, salt
+  assert.equal(judge([seen('0100111'), seen('0100111'), seen('0100111')]).ready, false);
+  assert.equal(judge([seen('1111100')]).ready, false); // the last rows may be out of view
+  assert.equal(judge([seen('1111100'), seen('1111100'), seen('1111100')]).ready, true);
+  assert.equal(judge([seen('1111111'), seen('1000000')]).ready, false); // the camera moved away
 });
 
 test('explains every line it can show', () => {

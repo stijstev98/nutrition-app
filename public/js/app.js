@@ -1,10 +1,9 @@
 import { api, whenLoggedOut } from './api.js';
 import { Camera, prepareFile } from './camera.js';
-import { REQUIRED } from './detector.js';
 import { h, icon, segmented } from './dom.js';
 import { explain } from './explain.js';
 import { servingOptions } from './facts.js';
-import { euLabel, printOut, usLabel } from './labels.js';
+import { euLabel, feed, languageOptions, positions, usLabel } from './labels.js';
 import { SETTINGS, loadPreferences, marksFor, savePreferences } from './marks.js';
 
 const view = document.getElementById('view');
@@ -15,7 +14,11 @@ const PENDING = 'nutrition-pending-scan';
 let preferences = loadPreferences();
 let leave = () => {}; // cleanup for the current screen
 let onPreferences = () => {};
-let freshLabel = null; // id of a label that still has to be printed
+let handover = null; // a label that was just read, with the paper that is already on screen
+
+const PRINT_MS = 700;
+const FEED_MS = 420;
+const defaultServing = (label) => servingOptions(label)[0] ?? { id: 'portion', amount: null, unit: 'g' };
 
 function show(screen, tab, ...children) {
   leave();
@@ -69,8 +72,6 @@ function scanScreen() {
   video.muted = true;
   const guide = h('div', { class: 'guide' }, h('i'), h('i'), h('i'), h('i'));
   const hint = h('p', { class: 'hint', role: 'status' }, 'Starting the camera');
-  const checks = REQUIRED.map(([name]) => h('li', {}, name));
-  const list = h('ul', { class: 'checks', 'aria-label': 'Values found on the label' }, checks);
   const file = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async () => {
     if (!file.files[0]) return;
     try {
@@ -87,10 +88,7 @@ function scanScreen() {
     onstatus: ({ hint: text, bad, found }) => {
       if (text) setHint(text);
       guide.classList.toggle('bad', Boolean(bad));
-      if (found !== undefined) {
-        guide.classList.toggle('found', Boolean(found));
-        checks.forEach((item, i) => item.classList.toggle('on', Boolean(found?.[i])));
-      }
+      if (found !== undefined) guide.classList.toggle('found', found);
     },
   });
 
@@ -104,18 +102,16 @@ function scanScreen() {
   const auto = h('button', { type: 'button', class: 'pill', 'aria-pressed': 'true', onclick: () => {
     camera.auto = !camera.auto;
     camera.unavailable = false;
-    camera.found = false;
-    camera.streak = 0;
+    camera.reset();
     auto.setAttribute('aria-pressed', String(camera.auto));
     auto.textContent = camera.auto ? 'Auto on' : 'Auto off';
-    checks.forEach((item) => item.classList.remove('on'));
     guide.classList.remove('found', 'bad');
   } }, 'Auto on');
 
   show('scan', 'scan',
     video,
     h('header', { class: 'camera-top' }, auto, h('h1', { class: 'visually-hidden' }, 'Scan a label'), settingsButton()),
-    h('div', { class: 'finder' }, hint, guide, list),
+    h('div', { class: 'finder' }, hint, guide),
     h('div', { class: 'camera-controls' }, iconButton('photo', 'Choose a photo', () => file.click()), shutter, torch, file));
 
   const begin = () => camera.start().then(() => {
@@ -124,7 +120,6 @@ function scanScreen() {
   }).catch((error) => {
     console.error(error);
     if (document.body.dataset.screen !== 'scan') return;
-    list.hidden = true;
     guide.replaceChildren(h('div', { class: 'no-camera' },
       h('p', {}, error.name === 'NotAllowedError'
         ? 'Camera access is off. Allow it for this site in your browser settings, or choose a photo.'
@@ -145,6 +140,9 @@ function scanScreen() {
 async function processScreen(photo, pendingId) {
   const url = photo && URL.createObjectURL(photo);
   const status = h('p', { class: 'hint', role: 'status' }, 'Reading the label');
+  const shot = url ? h('img', { class: 'shot', src: url, alt: 'Your photo' }) : h('div', { class: 'shot' });
+  const paper = h('div', { class: 'paper', hidden: true });
+  const stage = h('div', { class: 'stage', inert: true }, paper);
   const actions = h('div', { class: 'process-actions' });
   let id = pendingId;
   let active = true;
@@ -157,12 +155,39 @@ async function processScreen(photo, pendingId) {
   actions.append(cancel);
 
   show('process', 'scan',
-    url ? h('img', { class: 'shot', src: url, alt: 'Your photo' }) : h('div', { class: 'shot' }),
+    shot,
     h('div', { class: 'sweep', 'aria-hidden': 'true' }),
     h('h1', { class: 'visually-hidden' }, 'Reading the label'),
-    h('div', { class: 'process-panel' }, status, actions));
+    h('div', { class: 'process-panel' }, status, actions),
+    stage);
   leave = () => { active = false; if (url) URL.revokeObjectURL(url); };
 
+  let latest = null;
+  let doubted = null; // the first reading, while the model takes a second look
+  const progress = ({ partial, checking }) => {
+    if (checking) {
+      doubted ??= latest;
+      status.textContent = 'Taking a closer look at the numbers';
+    }
+    latest = partial ?? latest;
+    if (!latest) return;
+    let label = latest;
+    let unsure = new Set();
+    const shape = ({ columns }) => JSON.stringify(columns.map((c) => [c.kind, c.amount, c.unit]));
+    if (doubted && !(partial?.complete) && shape(doubted) === shape(latest)) {
+      const read = new Set((partial?.rows ?? []).map((row) => row.key));
+      const rest = doubted.rows.filter((row) => !read.has(row.key));
+      label = { ...latest, complete: doubted.complete, rows: [...(partial?.rows ?? []), ...rest] };
+      unsure = new Set(rest.map((row) => (row.key === 'sodium' ? 'salt' : row.key)));
+    }
+    // The paper hangs with its lower edge at the tab bar and rises as it grows, up to where the finished label starts.
+    const before = paper.hidden ? null : positions(paper);
+    paper.hidden = false;
+    paper.classList.toggle('feeding', !label.complete);
+    paper.replaceChildren(usLabel(label, defaultServing(label), { partial: !label.complete, unsure }));
+    paper.style.translate = `0 ${Math.max(0, stage.clientHeight - paper.offsetHeight)}px`;
+    feed(paper, before, FEED_MS);
+  };
   const slow = setTimeout(() => { if (active) status.textContent = 'Still reading. Dense labels take a little longer.'; }, 25_000);
   try {
     if (!id) {
@@ -170,22 +195,27 @@ async function processScreen(photo, pendingId) {
       if (!active) return void api.cancelScan(id).catch(() => {});
       localStorage.setItem(PENDING, id);
     }
-    for (let misses = 0; active;) {
-      await new Promise((r) => setTimeout(r, 1200));
-      if (!active) return;
+    for (let misses = 0, version = -1; active;) {
       let job;
       try {
-        job = await api.scan(id);
+        job = await api.scan(id, version);
         misses = 0;
       } catch (error) {
         if (error.status || ++misses > 8) throw error; // ride out short connection drops
+        await new Promise((r) => setTimeout(r, 1200));
         continue;
       }
       if (!active) return;
       if (job.status === 'failed') throw new Error(job.error);
+      if (job.status === 'working') {
+        version = job.version;
+        progress(job);
+      }
       if (job.status === 'done') {
+        const record = await api.label(id).catch(() => null); // if this fails, the label screen tries again
+        if (!active) return;
         stop();
-        freshLabel = id;
+        handover = { id, record, shot, paper: paper.hidden ? null : paper };
         location.hash = `#/labels/${id}`;
         return;
       }
@@ -194,6 +224,7 @@ async function processScreen(photo, pendingId) {
     if (!active) return;
     stop();
     document.body.dataset.screen = 'process-failed';
+    stage.remove();
     status.textContent = error.message;
     actions.replaceChildren(
       h('button', { type: 'button', class: 'primary', onclick: scanScreen }, 'Take a new photo'),
@@ -206,20 +237,25 @@ async function processScreen(photo, pendingId) {
 // One label
 
 async function labelScreen(id) {
-  show('label', 'labels', h('p', { class: 'loading' }, 'Loading'));
+  const fresh = handover?.id === id ? handover : null;
+  handover = null;
+  const before = fresh?.paper && positions(fresh.paper);
+  show('label', 'labels', fresh?.record ? '' : h('p', { class: 'loading' }, 'Loading'));
   const here = location.hash;
-  let record;
-  try {
-    record = await api.label(id);
-  } catch (error) {
-    if (location.hash === here) view.replaceChildren(message(error.message, h('a', { href: '#/labels' }, 'All labels')));
-    return;
+  let record = fresh?.record;
+  if (!record) {
+    try {
+      record = await api.label(id);
+    } catch (error) {
+      if (location.hash === here) view.replaceChildren(message(error.message, h('a', { href: '#/labels' }, 'All labels')));
+      return;
+    }
+    if (location.hash !== here) return;
   }
-  if (location.hash !== here) return;
   const { label } = record;
   const servings = servingOptions(label);
-  const languages = label.languages.filter((l) => l.code !== 'en');
-  const state = { side: 'us', serving: servings[0] ?? { id: 'portion', amount: null, unit: 'g' }, language: 'en', selected: null };
+  const languages = languageOptions(label);
+  const state = { side: 'us', serving: defaultServing(label), language: languages[0][0], selected: null };
 
   const name = h('input', { class: 'name', value: record.name, maxlength: 120, placeholder: 'Name this product', 'aria-label': 'Product name', enterkeyhint: 'done',
     onkeydown: (e) => { if (e.key === 'Enter') name.blur(); },
@@ -266,9 +302,7 @@ async function labelScreen(id) {
         drawLesson();
       }, 'small') : '');
     } else {
-      const list = [['en', 'English'], ...languages.map((l) => [l.code, l.name])];
-      if (label.languages.length > 1) list.push(['all', 'As printed']);
-      options.replaceChildren(list.length > 1 ? segmented('Language', list, state.language, (value) => {
+      options.replaceChildren(languages.length > 1 ? segmented('Language', languages, state.language, (value) => {
         state.language = value;
         drawLabel();
       }, 'small') : '');
@@ -298,10 +332,13 @@ async function labelScreen(id) {
   onPreferences = () => { drawLabel(); drawLesson(); };
   leave = () => document.body.classList.remove('has-lesson', 'printing');
 
-  if (freshLabel === id) {
-    freshLabel = null;
+  if (fresh) {
+    // The photo fades away behind the paper while the paper moves to its place.
+    const backdrop = h('div', { class: 'backdrop', 'aria-hidden': 'true' }, fresh.shot);
+    document.body.append(backdrop);
+    backdrop.animate([{ opacity: 1 }, { opacity: 0 }], { duration: PRINT_MS * 0.7, easing: 'ease-out', fill: 'forwards' }).finished.finally(() => backdrop.remove());
     document.body.classList.add('printing');
-    await printOut(paper, window.innerHeight - paper.getBoundingClientRect().top);
+    await feed(paper, before, PRINT_MS);
     if (location.hash === here) document.body.classList.remove('printing');
   }
 }

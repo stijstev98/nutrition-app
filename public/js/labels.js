@@ -4,12 +4,20 @@ import { toUsLabel } from './facts.js';
 /** Sits in the margin beside the line, like a sticker, so the label itself stays true to form. */
 const sticker = (mark) => mark && h('span', { class: `mark ${mark.type}`, role: 'img', 'aria-label': mark.type === 'warn' ? 'Warning' : 'Good' }, icon(mark.type === 'warn' ? 'warn' : 'check'));
 
-export function usLabel(label, serving, { marks, selected, onpick }) {
+/**
+ * With `partial` it leaves out what has not been read yet, instead of calling it "not listed".
+ * Rows in `unsure` are being read again. The data-flip names let feed() follow each part between two versions.
+ */
+export function usLabel(label, serving, { marks = {}, selected = null, onpick = () => {}, partial = false, unsure = new Set() } = {}) {
   const us = toUsLabel(label, serving);
   const line = (row, className, content) => h('button', {
-    type: 'button', class: `us-row ${className}`, 'aria-pressed': String(row.source === selected), onclick: () => onpick(row.source),
+    type: 'button', class: `us-row ${className}${unsure.has(row.source) ? ' unsure' : ''}`, 'data-flip': row.key,
+    'aria-pressed': String(row.source === selected), onclick: () => onpick(row.source),
   }, content, sticker(marks[row.source]));
   const unknown = () => h('span', { class: 'unknown', 'aria-label': 'not listed' }, '—');
+  const read = (list) => (partial ? list.filter((row) => row.text !== null) : list);
+  const rows = read(us.rows);
+  const micros = read(us.micros);
 
   const nutrient = (row) => line(row, `level-${row.level}`, [
     h('span', { class: 'us-name' }, row.key === 'added_sugars'
@@ -23,18 +31,26 @@ export function usLabel(label, serving, { marks, selected, onpick }) {
     h('div', { class: 'us-serving' },
       us.servings && h('div', {}, us.servings),
       h('div', { class: 'us-size' }, h('span', {}, 'Serving size'), h('span', {}, us.servingSize))),
-    line({ key: 'energy', source: 'energy' }, 'us-calories', [
+    (!partial || us.calories !== null) && line({ key: 'energy', source: 'energy' }, 'us-calories', [
       h('span', {}, h('small', {}, 'Amount per serving'), 'Calories'),
       h('strong', {}, us.calories ?? '—'),
     ]),
-    h('div', { class: 'us-dv' }, '% Daily Value*'),
-    us.rows.map(nutrient),
-    h('div', { class: 'us-micros' }, us.micros.map((row) => line(row, 'level-0', [
+    rows.length > 0 && h('div', { class: 'us-dv', 'data-flip': 'dv' }, '% Daily Value*'),
+    rows.map(nutrient),
+    micros.length > 0 && h('div', { class: 'us-micros', 'data-flip': 'micros' }, micros.map((row) => line(row, 'level-0', [
       h('span', { class: 'us-name' }, row.name, ' ', row.text ?? unknown()),
       row.percent === null ? unknown() : h('span', {}, `${row.percent}%`),
     ]))),
-    h('p', { class: 'us-foot' }, h('span', {}, '*'), h('span', {}, 'The % Daily Value (DV) tells you how much a nutrient in a serving of food contributes to a daily diet. 2,000 calories a day is used for general nutrition advice.')),
-    us.missing && h('p', { class: 'us-foot' }, h('span', {}, '—'), h('span', {}, 'Not listed on the European label.')));
+    !partial && h('p', { class: 'us-foot', 'data-flip': 'foot' }, h('span', {}, '*'), h('span', {}, 'The % Daily Value (DV) tells you how much a nutrient in a serving of food contributes to a daily diet. 2,000 calories a day is used for general nutrition advice.')),
+    !partial && us.missing && h('p', { class: 'us-foot', 'data-flip': 'missing' }, h('span', {}, '—'), h('span', {}, 'Not listed on the European label.')));
+}
+
+/** Language choices for the European label, default first: as printed, Dutch, the other printed languages, English. */
+export function languageOptions({ languages }) {
+  const rank = ({ code }) => (code === 'nl' ? 0 : code === 'en' ? 2 : 1);
+  const list = [...languages].sort((a, b) => rank(a) - rank(b)).map((l) => [l.code, l.name]);
+  if (!languages.some((l) => l.code === 'en')) list.push(['en', 'English']); // always there as a translation
+  return languages.length > 1 ? [['all', 'As printed'], ...list] : list;
 }
 
 /** `language` is "en", a printed language code, or "all" for every printed language together. */
@@ -107,15 +123,36 @@ export function contrast(a, b) {
   return (light + 0.05) / (dark + 0.05);
 }
 
-/** Feeds the paper up from the bottom of the screen in short, uneven steps. */
-export async function printOut(paper, distance) {
+const partsOf = (paper) => [...paper.querySelectorAll('.us-label > [data-flip]')];
+
+/** Where the paper and its lines are on screen right now, also halfway through a movement. */
+export function positions(paper) {
+  const { top } = paper.getBoundingClientRect();
+  return {
+    top,
+    color: getComputedStyle(paper).backgroundColor,
+    parts: new Map(partsOf(paper).map((part) => [part.dataset.flip, part.getBoundingClientRect().top - top])),
+  };
+}
+
+/**
+ * Moves the paper to where it is now from where it was in `before`, like a sheet leaving a printer.
+ * Lines that were already there glide along, new ones fade in. Without `before` it starts off screen.
+ */
+export async function feed(paper, before, duration) {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const steps = 16;
-  const frames = [];
-  for (let i = 0; i <= steps; i++) {
-    const y = distance * (1 - i / steps);
-    if (i) frames.push({ transform: `translateY(${y}px)`, offset: (i - 0.35) / steps });
-    frames.push({ transform: `translateY(${y}px)`, offset: i / steps });
+  for (const running of paper.getAnimations()) running.cancel();
+  const now = positions(paper);
+  const timing = { duration, easing: 'cubic-bezier(.25, .75, .25, 1)' };
+  const from = before ?? { top: window.innerHeight, color: now.color, parts: now.parts };
+  for (const part of partsOf(paper)) {
+    const was = from.parts.get(part.dataset.flip);
+    const shift = was - now.parts.get(part.dataset.flip);
+    if (was === undefined) part.animate([{ opacity: 0 }, { opacity: 0, offset: 0.25 }, { opacity: 1 }], timing);
+    else if (Math.abs(shift) > 0.5) part.animate([{ transform: `translateY(${shift}px)` }, { transform: 'none' }], timing);
   }
-  await paper.animate(frames, { duration: 2600, easing: 'linear' }).finished.catch(() => {});
+  await paper.animate([
+    { transform: `translateY(${from.top - now.top}px)`, backgroundColor: from.color },
+    { transform: 'none', backgroundColor: now.color },
+  ], timing).finished.catch(() => {});
 }

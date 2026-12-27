@@ -21,7 +21,7 @@ const server = createApp({
   readLabel: createReader({
     apiKey: env.OPENAI_API_KEY,
     model: env.OPENAI_MODEL || 'gpt-6.1-terra',
-    effort: env.OPENAI_REASONING || 'medium',
+    effort: env.OPENAI_REASONING || 'low',
     baseUrl: env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
   }),
   maxScansPerDay: Number(env.MAX_SCANS_PER_DAY || 100),

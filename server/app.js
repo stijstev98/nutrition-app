@@ -29,6 +29,7 @@ const HEADERS = {
   'x-robots-tag': 'noindex, nofollow',
 };
 const MAX_IMAGE = 8 * 1024 * 1024;
+const HOLD_MS = 20_000; // how long a progress request may wait for news
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -86,6 +87,22 @@ export function createApp({ auth, store, readLabel, maxScansPerDay = 100 }) {
     res.end(body === undefined ? '' : JSON.stringify(body));
   }
 
+  function announce(job) {
+    job.version++;
+    for (const wake of job.waiting) wake();
+  }
+
+  /** Resolves when the job has something newer than `version`, or after a while so no proxy cuts the connection. */
+  function news(job, version, res) {
+    if (job.status !== 'working' || job.version !== version) return;
+    return new Promise((resolve) => {
+      const wake = () => { clearTimeout(timer); job.waiting.delete(wake); res.off('close', wake); resolve(); };
+      const timer = setTimeout(wake, HOLD_MS);
+      job.waiting.add(wake);
+      res.on('close', wake);
+    });
+  }
+
   function startScan(image, mime) {
     const today = new Date().toISOString().slice(0, 10);
     if (today !== day) { day = today; scansToday = 0; }
@@ -94,9 +111,9 @@ export function createApp({ auth, store, readLabel, maxScansPerDay = 100 }) {
     scansToday++;
 
     const id = randomUUID();
-    const job = { status: 'working', controller: new AbortController() };
+    const job = { status: 'working', version: 0, partial: null, checking: false, waiting: new Set(), controller: new AbortController() };
     jobs.set(id, job);
-    readLabel(image, mime, job.controller.signal)
+    readLabel(image, mime, job.controller.signal, (progress) => { Object.assign(job, progress); announce(job); })
       .then(async (label) => {
         if (job.controller.signal.aborted) return;
         await store.put({ id, name: label.product.name ?? '', brand: label.product.brand ?? '', createdAt: new Date().toISOString(), label });
@@ -108,11 +125,14 @@ export function createApp({ auth, store, readLabel, maxScansPerDay = 100 }) {
         job.status = 'failed';
         job.error = error instanceof ScanError ? error.message : 'Something went wrong while reading the label. Try again.';
       })
-      .finally(() => setTimeout(() => jobs.delete(id), 15 * 60 * 1000).unref());
+      .finally(() => {
+        announce(job);
+        setTimeout(() => jobs.delete(id), 15 * 60 * 1000).unref();
+      });
     return id;
   }
 
-  async function api(req, res, pathname) {
+  async function api(req, res, pathname, query) {
     const route = `${req.method} ${pathname}`;
     // Browsers label cross-site requests; none of those are ours.
     if (req.method !== 'GET' && ['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) throw new HttpError(403, 'Forbidden.');
@@ -140,12 +160,18 @@ export function createApp({ auth, store, readLabel, maxScansPerDay = 100 }) {
     if (kind === 'scans') {
       const job = jobs.get(id);
       if (req.method === 'GET') {
-        if (job) return send(res, 200, { status: job.status, error: job.error });
+        if (job) {
+          // With ?after=<version> the answer waits for the next change, so the phone hears about it at once.
+          if (query.has('after')) await news(job, Number(query.get('after')), res);
+          const { status, error, version, partial, checking } = job;
+          return send(res, 200, status === 'working' ? { status, version, partial, checking } : { status, error });
+        }
         if (await store.get(id)) return send(res, 200, { status: 'done' });
         throw new HttpError(404, 'That scan was interrupted. Take the photo again.');
       }
       if (req.method === 'DELETE') {
         job?.controller.abort();
+        if (job) announce(job);
         jobs.delete(id);
         return send(res, 200, { ok: true });
       }
@@ -189,8 +215,9 @@ export function createApp({ auth, store, readLabel, maxScansPerDay = 100 }) {
 
   return http.createServer(async (req, res) => {
     try {
-      const pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
-      await (pathname.startsWith('/api/') ? api : files)(req, res, pathname);
+      const url = new URL(req.url, 'http://localhost');
+      const pathname = decodeURIComponent(url.pathname);
+      await (pathname.startsWith('/api/') ? api : files)(req, res, pathname, url.searchParams);
     } catch (error) {
       const known = error instanceof HttpError || error instanceof URIError || error instanceof TypeError && error.code === 'ERR_INVALID_URL';
       if (!known) console.error(error);

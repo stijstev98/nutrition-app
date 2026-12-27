@@ -32,3 +32,16 @@ export const biscuits = () => ({
     font: 'condensed', bold_main_rows: true, uppercase_title: false, title_align: 'left',
   },
 });
+
+/** The same label in the short form the model writes. */
+export const biscuitsAnswer = () => {
+  const { status, problem, languages, columns, rows, title, footnotes, product, net_quantity, us_serving, style } = biscuits();
+  const short = ({ english, original }) => ({ english, printed: original.map((o) => o.text) });
+  return {
+    status, problem, languages,
+    columns: columns.map((c) => ({ ...c, header: short(c.header) })),
+    product, net_quantity, us_serving,
+    rows: rows.map((r) => ({ key: r.key, indent: r.indent, printed: r.label.original.map((o) => o.text), english: null, cells: r.cells.map((c) => c.printed) })),
+    cell_words: [], title: short(title), footnotes: footnotes.map(short), style,
+  };
+};

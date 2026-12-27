@@ -60,7 +60,7 @@ video, .shot { position: absolute; inset: 0; width: 100%; height: 100%; object-f
 body[data-screen=scan] #view { overflow: hidden; }
 .finder { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 4px var(--side) 12px; }
 /* Raised above the shade that the frame casts around itself. */
-.camera-top, .hint, .checks, .camera-controls { z-index: 1; }
+.camera-top, .hint, .camera-controls { z-index: 1; }
 .hint { position: relative; max-width: 100%; padding: 8px 14px; border-radius: 8px; background: rgb(11 21 18 / .72); font-weight: 600; text-align: center; }
 .hint:empty { visibility: hidden; }
 .guide { position: relative; flex: 1; min-height: 0; width: min(100%, 440px); --corner: #fff; box-shadow: 0 0 0 100vmax rgb(11 21 18 / .42); }
@@ -71,9 +71,6 @@ body[data-screen=scan] #view { overflow: hidden; }
 .guide i:nth-child(2) { top: 0; right: 0; border-width: 4px 4px 0 0; }
 .guide i:nth-child(3) { bottom: 0; left: 0; border-width: 0 0 4px 4px; }
 .guide i:nth-child(4) { bottom: 0; right: 0; border-width: 0 4px 4px 0; }
-.checks { position: relative; list-style: none; width: min(100%, 440px); display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; padding: 8px; border-radius: 8px; background: rgb(11 21 18 / .72); }
-.checks li { padding-top: 6px; border-top: 4px solid rgb(255 255 255 / .28); font-size: 12px; font-stretch: 75%; text-align: center; color: #D5DEDA; }
-.checks li.on { border-color: var(--tag); color: #fff; font-weight: 700; }
 .camera-controls { position: relative; display: flex; align-items: center; justify-content: space-between; width: min(100%, 400px); margin: 0 auto; padding: 4px 32px 18px; }
 .camera-controls .icon-button { width: 52px; height: 52px; }
 .camera-controls .hold { visibility: hidden; }
@@ -81,12 +78,20 @@ body[data-screen=scan] #view { overflow: hidden; }
 .shutter:active { background: var(--tag); }
 .shutter:disabled { opacity: .4; }
 .no-camera { height: 100%; display: flex; flex-direction: column; gap: 12px; align-items: center; justify-content: center; padding: 24px; text-align: center; }
-.process-panel { position: absolute; inset: auto 0 0; padding: 24px var(--side); display: grid; justify-items: center; gap: 14px; background: linear-gradient(transparent, rgb(11 21 18 / .9) 45%); }
+.process-panel { position: absolute; inset: 0 0 auto; padding: calc(24px + env(safe-area-inset-top)) var(--side) 48px; display: grid; justify-items: center; gap: 14px; background: linear-gradient(rgb(11 21 18 / .85) 55%, transparent); }
 .process-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+/* Starts about where the paper ends up on the label screen, so the last movement is small. */
+body[data-screen=process] .stage { position: absolute; inset: calc(207px + env(safe-area-inset-top)) 0 0; width: min(100%, 480px); margin: 0 auto; }
+body[data-screen=process] .paper { --package: #FBFCFB; }
+.paper.feeding { padding-bottom: 0; }
+.paper.feeding .us-label { border-bottom: 0; }
+.backdrop { position: fixed; z-index: -1; inset: 0 0 var(--tabs); background: #0B1512; }
 div.shot { background: #1A2B26; }
+@keyframes appear { from { opacity: 0; } }
 .sweep { position: absolute; inset: 0 0 auto; height: 3px; background: var(--tag); animation: sweep 2.6s ease-in-out infinite alternate; }
 body[data-screen=process-failed] .sweep { display: none; }
 body[data-screen=process-failed] .shot { opacity: .35; }
+body[data-screen=process-failed] .process-panel { inset: auto 0 0; padding-bottom: 32px; background: none; }
 @keyframes sweep { to { transform: translateY(calc(100dvh - var(--tabs) - 160px)); } }
 
 /* Lists */
@@ -124,6 +129,8 @@ body[data-screen=process-failed] .shot { opacity: .35; }
 .tip { margin: 16px var(--side); text-align: center; color: var(--soft); font-size: 15px; }
 body.printing { overflow: hidden; }
 body.printing .tip, body.printing .danger { visibility: hidden; }
+body.printing :is(.label-top, .switches) { animation: appear .4s ease-out; }
+body.printing .mark { animation: appear .3s .3s ease-out backwards; }
 
 .lesson { position: fixed; z-index: 9; inset: auto 0 var(--tabs); max-width: 480px; max-height: 45dvh; overflow: auto; margin: 0 auto; padding: 14px 56px 18px var(--side); background: var(--raised); border-top: 5px solid var(--ink); box-shadow: 0 -8px 24px -12px rgb(0 0 0 / .4); font-size: 15px; }
 .lesson h2 { font-size: 18px; font-weight: 750; margin-bottom: 4px; }
@@ -153,6 +160,7 @@ body.has-lesson #view { padding-bottom: calc(var(--tabs) + 45dvh); }
 .us-calories small { display: block; font-size: 12px; font-weight: 800; margin-bottom: 1px; }
 .us-calories strong { font-size: 40px; font-weight: 900; line-height: .9; }
 .us-dv { text-align: right; font-size: 12px; font-weight: 800; padding: 3px 0; }
+.us-row.unsure > * { opacity: .35; }
 .level-1 { padding-left: 16px; }
 .level-2 { width: auto; min-width: calc(100% - 32px); margin-left: 32px; }
 .unknown { color: #595959; }
@@ -209,7 +217,7 @@ body.has-lesson #view { padding-bottom: calc(var(--tabs) + 45dvh); }
 .setting select { flex: none; height: 44px; padding: 0 34px 0 12px; border: 1.5px solid #7D8E87; border-radius: 8px; appearance: none; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2312211D' stroke-width='2.4'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") right 9px center / 18px no-repeat; font-size: 16px; }
 #settings .fine { margin: 14px 0; font-size: 14px; color: var(--soft); }
 @media (min-width: 600px) { #settings { margin: auto; border-radius: 14px; } }
-@media (prefers-reduced-motion: reduce) { .sweep { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .sweep, body.printing :is(.label-top, .switches, .mark) { animation: none; } }
 @media (max-width: 360px) {
   .paper { padding-left: 12px; }
   .eu-label.cols-4 { font-size: 10px; font-stretch: 70%; }

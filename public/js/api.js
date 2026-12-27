@@ -28,7 +28,8 @@ export const api = {
   login: (password) => call('POST', '/api/login', { password }),
   logout: () => call('POST', '/api/logout'),
   startScan: (photo) => call('POST', '/api/scans', photo),
-  scan: (id) => call('GET', `/api/scans/${id}`),
+  /** Waits on the server until there is something newer than `version`. */
+  scan: (id, version) => call('GET', `/api/scans/${id}?after=${version}`),
   cancelScan: (id) => call('DELETE', `/api/scans/${id}`),
   labels: () => call('GET', '/api/labels'),
   label: (id) => call('GET', `/api/labels/${id}`),
